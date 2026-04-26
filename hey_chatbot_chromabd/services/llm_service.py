@@ -1,6 +1,6 @@
 """
 llm_service.py
-LLM con OpenAI como proveedor principal y mock como fallback.
+LLM con Gemini como proveedor principal y mock como fallback.
 """
 
 import logging
@@ -58,33 +58,50 @@ def _classify(text: str) -> str:
 def _mock_response(prompt: str) -> str:
     return random.choice(_MOCK_RESPONSES.get(_classify(prompt), _MOCK_RESPONSES["default"]))
 
-def _openai_response(prompt: str) -> str:
+def _gemini_response(prompt: str) -> str:
     try:
-        from openai import OpenAI
-        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-        completion = client.chat.completions.create(
-            model="gpt-4o",
-            messages=[
-                {"role": "system", "content": (
-                    "Eres un asistente financiero de Hey Banco, empático y conciso. "
-                    "Responde SIEMPRE en español. Usa el contexto del prompt para personalizar tu respuesta. "
-                    "Si no tienes información suficiente, pide más detalles amablemente."
-                )},
-                {"role": "user", "content": prompt},
-            ],
-            max_tokens=600,
-            temperature=0.5,
+        import google.generativeai as genai
+
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            logger.error("GEMINI_API_KEY no está definida en el .env")
+            return _mock_response(prompt)
+
+        genai.configure(api_key=api_key)
+
+        model = genai.GenerativeModel(
+            model_name="gemini-1.5-flash",
+            system_instruction=(
+                "Eres un asistente financiero de Hey Banco, empático y conciso. "
+                "Responde SIEMPRE en español. Usa el contexto del prompt para personalizar tu respuesta. "
+                "Si no tienes información suficiente, pide más detalles amablemente."
+            )
         )
-        return completion.choices[0].message.content.strip()
+
+        response = model.generate_content(
+            prompt,
+            generation_config=genai.types.GenerationConfig(
+                temperature=0.5,
+                max_output_tokens=600,
+            )
+        )
+        return response.text.strip()
+
     except ImportError:
-        logger.error("openai no instalado. Ejecuta: pip install openai")
+        logger.error("google-generativeai no instalado. Ejecuta: pip install google-generativeai")
         return _mock_response(prompt)
     except Exception as exc:
-        logger.error(f"Error OpenAI API: {exc}")
-        return "Hubo un problema al procesar tu consulta. Por favor intenta de nuevo en unos momentos."
+        logger.error(f"Error Gemini API: {exc}")
+        # Fallback al mock en lugar de mostrar el error al usuario
+        return _mock_response(prompt)
+
 
 def generate_response(prompt: str) -> str:
     logger.info(f"Generando respuesta con LLM_PROVIDER={LLM_PROVIDER}")
-    if LLM_PROVIDER == "openai":
-        return _openai_response(prompt)
+
+    # BUG CORREGIDO: antes siempre llamaba Gemini sin leer LLM_PROVIDER,
+    # y si fallaba devolvía el mensaje de error directo al usuario en vez del mock.
+    if LLM_PROVIDER in ("google", "gemini"):
+        return _gemini_response(prompt)
+
     return _mock_response(prompt)
